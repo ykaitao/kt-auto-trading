@@ -64,7 +64,7 @@ def _predictors(days, i, known, nav, events):
 def build(
     db, tickers=("TQQQ", "UPRO"), horizons=(1,), *, start=None, end=None, as_of=None
 ):
-    """Build features from point-in-time history and outcomes from the supplied vintage.
+    """Build features from point-in-time history and first-published outcomes.
 
     Pending outcomes have null labels. The prior close in target units, target actions
     and all realized prices are outcomes, never model inputs.
@@ -75,7 +75,13 @@ def build(
     at = instant(as_of or datetime.now(UTC))
     rows = []
     for ticker in dict.fromkeys(tickers):
-        labels = {k: (ts, p) for ts, k, p in _updates(db, "bar", ticker) if ts <= at}
+        # History is ordered by availability. Later revisions must not shift the
+        # training cutoff of earlier observations, even when only volume changed.
+        labels = {}
+        for ts, key, payload in _updates(db, "bar", ticker):
+            if ts > at:
+                break
+            labels.setdefault(key, (ts, payload))
         if not labels:
             continue
         known = _stream(db, "bar", ticker)

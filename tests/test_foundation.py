@@ -155,10 +155,24 @@ def test_future_prices_and_revisions_do_not_change_features(db, prices):
     pd.testing.assert_frame_equal(
         original.filter(regex="^px_"), later.filter(regex="^px_")
     )
-    assert later.iloc[0].gap != original.iloc[0].gap
-    assert later.iloc[0].label_available_at == pd.Timestamp("2024-12-10T01:00Z")
+    pd.testing.assert_frame_equal(original, later)
     earlier = dataset.build(db, as_of=BEFORE + "T23:00Z")
     assert len(earlier) == 1 and pd.isna(earlier.iloc[0].gap)
+
+
+def test_volume_revision_preserves_historical_training_membership(db, prices):
+    load(db, prices)
+    original = dataset.build(db, horizons=(1, 2, 5))
+    provider = market.CSVProvider(prices)
+    provider.rows[1]["volume"] = 500
+    market.refresh(
+        db, provider, FUND, BEFORE, LAST, full=True, retrieved="2024-12-10T01:00Z"
+    )
+    replay = dataset.build(db, horizons=(1, 2, 5))
+    for data in (original, replay):
+        assert (data.label_available_at < pd.Timestamp("2024-12-02T23:00Z")).sum() == 3
+    pd.testing.assert_frame_equal(original, replay)
+    assert store.snapshot(db, "bar", FUND, "2024-12-11T01:00Z")[EARLY]["volume"] == 500
 
 
 def test_geopolitics_delay_coverage_and_revisions(db, prices, tmp_path):
@@ -276,3 +290,36 @@ def test_daily_and_attribution_cli(prices, tmp_path, monkeypatch):
             assert report["drivers"][0]["contribution_bp"] + report[
                 "full_residual_bp"
             ] == pytest.approx(report["actual_bp"])
+
+
+def test_event_scope_cannot_silently_change(db, tmp_path):
+    path = tmp_path / "events.csv"
+    event = {
+        "event_id": "geo1",
+        "category": "geopolitics",
+        "region": "US",
+        "tickers": "UPRO|TQQQ",
+        "occurred_at": EARLY + "T15:00Z",
+        "available_at": EARLY + "T16:00Z",
+        "source_url": "https://example.org/a",
+    }
+    events.import_events(db, write(path, [event]))
+    corrected = {**event, "region": "CA", "available_at": EARLY + "T17:00Z"}
+    for scope in ("TQQQ", "UPRO|TQQQ|QQQ"):
+        with pytest.raises(ValueError, match="scope"):
+            events.import_events(
+                db,
+                write(
+                    path,
+                    [{**event, "event_id": "other"}, {**corrected, "tickers": scope}],
+                ),
+            )
+        assert list(store.snapshot(db, "event", "UPRO", market.cutoff(EARLY))) == [
+            "geo1"
+        ]
+    assert (
+        events.import_events(db, write(path, [{**corrected, "tickers": "TQQQ|UPRO"}]))[
+            "changed"
+        ]
+        == 2
+    )
