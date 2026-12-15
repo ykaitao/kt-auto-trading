@@ -1,11 +1,11 @@
 """Walk-forward validation of point and probabilistic forecasts."""
 
 import argparse
-from importlib.metadata import version
 import json
+import warnings
+from importlib.metadata import version
 from pathlib import Path
 from time import perf_counter
-import warnings
 
 import numpy as np
 import pandas as pd
@@ -30,8 +30,11 @@ def _columns(frame, group):
     if group in ("nav", "all", "no_geo"):
         cols.extend(c for c in frame if c.startswith("nav_"))
     if group in ("events", "all", "no_geo"):
-        cols.extend(c for c in frame if c.startswith("event_")
-                    and (group != "no_geo" or not c.startswith("event_geo_")))
+        cols.extend(
+            c
+            for c in frame
+            if c.startswith("event_") and (group != "no_geo" or not c.startswith("event_geo_"))
+        )
     return sorted(cols)
 
 
@@ -41,9 +44,16 @@ def _scope(frame, until, horizons):
     data = frame.loc[selected].copy()
     for column in ("cutoff", "label_available_at"):
         data[column] = pd.to_datetime(data[column], utc=True)
+    for column in TARGETS + ["prior_close"] + _columns(data, "all"):
+        data[column] = pd.to_numeric(data[column])
     if data.duplicated(["ticker", "session", "horizon"]).any():
         raise ValueError("Duplicate forecast origin")
-    if data.cutoff.isna().any() or not data.target_session.gt(data.session).all():
+    if (
+        data.cutoff.isna().any()
+        or not data.target_session.gt(data.session).all()
+        or not data.horizon.gt(0).all()
+        or not data.prior_close.gt(0).all()
+    ):
         raise ValueError("Invalid forecast origin")
     end = pd.Timestamp(until, tz="America/New_York")
     known = data.label_available_at.lt(end) & data[TARGETS].notna().all(axis=1)
@@ -53,10 +63,25 @@ def _scope(frame, until, horizons):
     return data.sort_values(["ticker", "horizon", "session"])
 
 
-def _run(frame, *, test, data_version, as_of, models=MODELS, groups=GROUPS,
-         horizons=(1, 2, 5), seed=42, cost_bps=10.):
-    if (not data_version or not np.isfinite(cost_bps) or cost_bps < 0
-            or not set(models) <= set(MODELS) or not set(groups) <= set(GROUPS)):
+def _run(
+    frame,
+    *,
+    test,
+    data_version,
+    as_of,
+    models=MODELS,
+    groups=GROUPS,
+    horizons=(1, 2, 5),
+    seed=42,
+    cost_bps=10.0,
+):
+    if (
+        not data_version
+        or not np.isfinite(cost_bps)
+        or cost_bps < 0
+        or not set(models) <= set(MODELS)
+        or not set(groups) <= set(GROUPS)
+    ):
         raise ValueError("Invalid experiment configuration")
     start, end = bounds(as_of)
     split = "holdout" if test else "validation"
@@ -64,14 +89,28 @@ def _run(frame, *, test, data_version, as_of, models=MODELS, groups=GROUPS,
     variants = [(m, g) for m in models for g in (("price",) if m in MODELS[:3] else groups)]
     if not variants or len(set(variants)) != len(variants):
         raise ValueError("Missing or duplicate variants")
-    manifest = dict(as_of=as_of, holdout=[start, end], split=split,
-                    data_version=data_version, models=list(models), groups=list(groups),
-                    horizons=list(horizons), seed=seed, cost_bps=cost_bps,
-                    parameters=dict(forest=forecast.FOREST, boost=forecast.BOOST,
-                                    arima=forecast.ARIMA, grid=forecast.GRID.tolist()),
-                    packages={p: version(p) for p in ("pandas", "numpy", "scikit-learn",
-                                                      "lightgbm", "statsforecast")},
-                    folds=[], fits=[])
+    manifest = {
+        "as_of": as_of,
+        "holdout": [start, end],
+        "split": split,
+        "data_version": data_version,
+        "models": list(models),
+        "groups": list(groups),
+        "horizons": list(horizons),
+        "seed": seed,
+        "cost_bps": cost_bps,
+        "parameters": {
+            "forest": forecast.FOREST,
+            "boost": forecast.BOOST,
+            "arima": forecast.ARIMA,
+            "grid": forecast.GRID.tolist(),
+        },
+        "packages": {
+            p: version(p) for p in ("pandas", "numpy", "scikit-learn", "lightgbm", "statsforecast")
+        },
+        "folds": [],
+        "fits": [],
+    }
     outputs, expected = [], []
     for (ticker, h), series in data.groupby(["ticker", "horizon"]):
         series = series.reset_index(drop=True)
@@ -82,29 +121,50 @@ def _run(frame, *, test, data_version, as_of, models=MODELS, groups=GROUPS,
         errors = {key: [] for key in variants}
         for month, rows in series[use].groupby(series.target_session.str[:7]):
             origin = rows.cutoff.min()
-            train = series[(series.cutoff < origin) & (series.label_available_at <= origin)
-                           & series[TARGETS].notna().all(axis=1)]
+            train = series[
+                (series.cutoff < origin)
+                & (series.label_available_at <= origin)
+                & series[TARGETS].notna().all(axis=1)
+            ]
             if len(train) < 252:
                 raise ValueError("Need 252 training labels after the initial five years")
             y = train[TARGETS].to_numpy(float)
             steps = (rows.index - train.index[-1]).to_numpy()
-            fold = dict(ticker=ticker, horizon=int(h), month=month, origin=str(origin),
-                        train_n=len(train), train_end=train.target_session.iloc[-1],
-                        available_through=str(train.label_available_at.max()), n=len(rows))
+            fold = {
+                "ticker": ticker,
+                "horizon": int(h),
+                "month": month,
+                "origin": str(origin),
+                "train_n": len(train),
+                "train_end": train.target_session.iloc[-1],
+                "available_through": str(train.label_available_at.max()),
+                "n": len(rows),
+            }
             manifest["folds"].append(fold)
             valid = rows[TARGETS].notna().all(axis=1)
             emit = not test or month >= start[:7]
             if emit:
                 expected.append(rows.loc[valid, OUTPUT].assign(data_version=data_version))
             volatility = series["px_volatility"]
-            regimes = np.where(volatility.loc[rows.index].isna(), "missing",
-                               np.where(volatility.loc[rows.index] > volatility.loc[train.index].median(),
-                                        "high", "low"))
+            regimes = np.where(
+                volatility.loc[rows.index].isna(),
+                "missing",
+                np.where(
+                    volatility.loc[rows.index] > volatility.loc[train.index].median(), "high", "low"
+                ),
+            )
             for model, group in variants:
                 cols = _columns(series, group) if model not in MODELS[:3] else []
                 previous = errors[model, group]
-                report = dict(ticker=ticker, horizon=int(h), month=month, model=model,
-                              group=group, features=cols, dropped=int((~valid).sum()))
+                report = {
+                    "ticker": ticker,
+                    "horizon": int(h),
+                    "month": month,
+                    "model": model,
+                    "group": group,
+                    "features": cols,
+                    "dropped": int((~valid).sum()),
+                }
                 manifest["fits"].append(report)
                 with warnings.catch_warnings(record=True) as caught:
                     before = perf_counter()
@@ -113,7 +173,7 @@ def _run(frame, *, test, data_version, as_of, models=MODELS, groups=GROUPS,
                         grid = None
                     else:
                         if cols:
-                            fill = train[cols].median().fillna(0.)
+                            fill = train[cols].median().fillna(0.0)
                             x = train[cols].fillna(fill).to_numpy(float)
                             xt = rows[cols].fillna(fill).to_numpy(float)
                         else:
@@ -143,12 +203,22 @@ def _run(frame, *, test, data_version, as_of, models=MODELS, groups=GROUPS,
                 if emit and valid.any():
                     fields = forecast.summarize(paths, rows.prior_close, cost_bps)
                     out = rows[OUTPUT].copy()
-                    out = out.assign(**fields, model=model, group=group, data_version=data_version,
-                                     seed=seed, cost_bps=cost_bps, split=split, regime=regimes,
-                                     feature_missing=rows[cols].isna().mean(axis=1) if cols else 0.,
-                                     point_gap=centers[:, 0], point_intraday=centers[:, 1],
-                                     actual_gap=rows.gap, actual_intraday=rows.intraday,
-                                     calibrated=calibrated)
+                    out = out.assign(
+                        **fields,
+                        model=model,
+                        group=group,
+                        data_version=data_version,
+                        seed=seed,
+                        cost_bps=cost_bps,
+                        split=split,
+                        regime=regimes,
+                        feature_missing=rows[cols].isna().mean(axis=1) if cols else 0.0,
+                        point_gap=centers[:, 0],
+                        point_intraday=centers[:, 1],
+                        actual_gap=rows.gap,
+                        actual_intraday=rows.intraday,
+                        calibrated=calibrated,
+                    )
                     outputs.append(out.loc[valid])
     if not outputs:
         raise ValueError("No eligible forecasts after initial training and date exclusions")
@@ -173,6 +243,14 @@ def holdout(frame, *, frozen=False, **kwargs):
     return _run(frame, test=True, **kwargs)
 
 
+def daily_report(predictions):
+    """Last scored cutoff per ticker and horizon, with all realized outcomes removed."""
+    dates = predictions.groupby(["ticker", "horizon"]).session.transform("max")
+    return predictions.loc[predictions.session.eq(dates)].drop(
+        columns=["actual_gap", "actual_intraday"]
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dataset")
@@ -182,7 +260,7 @@ def main():
     parser.add_argument("--models", choices=MODELS, nargs="+", default=MODELS)
     parser.add_argument("--groups", choices=GROUPS, nargs="+", default=GROUPS)
     parser.add_argument("--horizons", type=int, nargs="+", default=(1, 2, 5))
-    parser.add_argument("--cost-bps", type=float, default=10.)
+    parser.add_argument("--cost-bps", type=float, default=10.0)
     parser.add_argument("--seed", type=int, default=42)
     args = vars(parser.parse_args())
     dataset, folder = args.pop("dataset"), args.pop("output")
@@ -190,6 +268,7 @@ def main():
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "manifest.json").write_text(json.dumps(rows.attrs.pop("manifest"), indent=2))
     rows.to_csv(folder / "predictions.csv", index=False)
+    daily_report(rows).to_csv(folder / "report.csv", index=False)
     scorecard(rows).to_csv(folder / "scorecard.csv", index=False)
     compare(rows, seed=args["seed"]).to_csv(folder / "compare.csv", index=False)
 
