@@ -39,7 +39,7 @@ event_id,category,region,tickers,occurred_at,available_at,source_url,actual,expe
 example-1,geopolitics,US,TQQQ|UPRO,2024-11-29T15:00Z,2024-11-29T15:12Z,https://example.org/event,,,,
 ```
 
-Use one stable ID per event and list affected tickers separated by pipes. Record separate occurrence and first public times, and a link to the original announcement. Import corrections as later snapshots with the same ID. Categories include geopolitics, macro, earnings, fund, other and coverage. For geopolitical events use local, US, global or a country code as the region. Preserve more specific metadata such as affected markets or policy type in extra columns. Use coverage records only when a complete window between successive cutoffs has actually been monitored. Without coverage, no observations means unknown. A positive count in a partial window is a lower bound.
+Use one stable ID per event and list affected tickers separated by pipes. Record separate occurrence and first public times, and a link to the original announcement. Import corrections as later snapshots with the same ID and ticker set. A changed ticker set rejects the entire event import. To repair incorrect scope rebuild a separate database from corrected snapshots. Categories include geopolitics, macro, earnings, fund, other and coverage. For geopolitical events use local, US, global or a country code as the region. Preserve more specific metadata such as affected markets or policy type in extra columns. Use coverage records only when a complete window between successive cutoffs has actually been monitored. Without coverage, no observations means unknown. A positive count in a partial window is a lower bound.
 
 Only the following features are eligible for model input.
 

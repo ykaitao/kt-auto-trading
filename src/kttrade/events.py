@@ -20,6 +20,13 @@ def _read(path):
 
 def import_events(db, path):
     def records():
+        # merge() consumes records under its write lock. Scope validation and
+        # revision writes must succeed together for every affected instrument.
+        scopes = {}
+        for key, ticker in db.execute(
+            "SELECT DISTINCT key,ticker FROM observations WHERE kind='event'"
+        ):
+            scopes.setdefault(key, set()).add(ticker)
         for row in _read(path):
             row["occurred_at"] = instant(row["occurred_at"])
             if row["occurred_at"] > row["available_at"]:
@@ -43,8 +50,13 @@ def import_events(db, path):
                 and row["expected"] is not None
             ):
                 row["surprise"] = row["actual"] - row["expected"]
-            for ticker in row["tickers"].split("|"):
-                yield ticker.strip(), row["event_id"], row["available_at"], row
+            scope = {t.strip() for t in row["tickers"].split("|")}
+            if "" in scope or scopes.setdefault(row["event_id"], scope) != scope:
+                raise ValueError(
+                    f"invalid or changed ticker scope for {row['event_id']}"
+                )
+            for ticker in sorted(scope):
+                yield ticker, row["event_id"], row["available_at"], row
 
     return merge(db, "event", records(), Path(path).name)
 

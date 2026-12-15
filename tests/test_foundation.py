@@ -290,3 +290,36 @@ def test_daily_and_attribution_cli(prices, tmp_path, monkeypatch):
             assert report["drivers"][0]["contribution_bp"] + report[
                 "full_residual_bp"
             ] == pytest.approx(report["actual_bp"])
+
+
+def test_event_scope_cannot_silently_change(db, tmp_path):
+    path = tmp_path / "events.csv"
+    event = {
+        "event_id": "geo1",
+        "category": "geopolitics",
+        "region": "US",
+        "tickers": "UPRO|TQQQ",
+        "occurred_at": EARLY + "T15:00Z",
+        "available_at": EARLY + "T16:00Z",
+        "source_url": "https://example.org/a",
+    }
+    events.import_events(db, write(path, [event]))
+    corrected = {**event, "region": "CA", "available_at": EARLY + "T17:00Z"}
+    for scope in ("TQQQ", "UPRO|TQQQ|QQQ"):
+        with pytest.raises(ValueError, match="scope"):
+            events.import_events(
+                db,
+                write(
+                    path,
+                    [{**event, "event_id": "other"}, {**corrected, "tickers": scope}],
+                ),
+            )
+        assert list(store.snapshot(db, "event", "UPRO", market.cutoff(EARLY))) == [
+            "geo1"
+        ]
+    assert (
+        events.import_events(db, write(path, [{**corrected, "tickers": "TQQQ|UPRO"}]))[
+            "changed"
+        ]
+        == 2
+    )
