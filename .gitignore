@@ -221,3 +221,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local inputs, databases and generated artifacts
+/data/
+/outputs/
+*.sqlite*
+*.db
+*.db-*
+.env.*
+!.env.example
