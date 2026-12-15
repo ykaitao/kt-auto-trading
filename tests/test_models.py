@@ -176,3 +176,78 @@ def test_future_non_numeric_values_do_not_change_validation():
     rows["intraday"] = rows.intraday.astype(object)
     rows.loc[rows.target_session >= "2023-03-01", "intraday"] = "sealed"
     pd.testing.assert_frame_equal(control, models.validate(rows, **cfg))
+
+
+def test_price_forecast_and_errors_stay_in_origin_shares_across_future_split():
+    from kttrade import dataset, market, store
+
+    days = market.sessions("2018-01-02", "2023-01-12")
+
+    def run(factor):
+        db = store.connect()
+        observations = []
+        for day in days:
+            final = day == days[-1]
+            opened = 102 / factor if final else 100.0
+            closed = 104 / factor if final else 100.0
+            payload = {
+                "open": opened,
+                "close": closed,
+                "low": opened,
+                "high": closed,
+                "split": factor if final else 1,
+                "distribution": 0,
+                "volume": 10000,
+            }
+            observations.append(("TQQQ", day, day + "T21:30Z", payload))
+        store.merge(db, "bar", observations, "split-fixture")
+        inputs = dataset.build(db, tickers=("TQQQ",), as_of="2023-01-12T23:10Z")
+        db.close()
+        target = inputs.loc[inputs.target_session == days[-1]].iloc[0]
+        assert target.prior_close == 100 / factor and target.raw_prior_close == 100
+        return models.validate(inputs, **ARGS, models=("rolling", "unchanged"))
+
+    no_split, split = run(1), run(2)
+    pd.testing.assert_frame_equal(no_split, split)
+    final = split.loc[split.target_session == days[-1]]
+    assert (final.prior_close == 100).all()
+    assert (final.open_p50 == 100).all()
+    assert np.allclose(losses(final).open_mae, 2.0)
+    assert np.allclose(losses(final).close_mae, 4.0)
+
+
+def test_mixed_availability_precision_csv(tmp_path):
+    from kttrade import dataset
+
+    rows = frame()
+    rows.loc[1, "label_available_at"] += pd.Timedelta(microseconds=917)
+    dataset.export(rows, tmp_path / "features.csv")
+    result = models.validate(pd.read_csv(tmp_path / "features.csv"), **ARGS, models=("rolling",))
+    pd.testing.assert_frame_equal(result, models.validate(rows, **ARGS, models=("rolling",)))
+
+
+def test_unknown_event_count_differs_from_monitored_zero(monkeypatch):
+    rows = frame()
+    rows["event_count"] = 0.0
+    rows.loc[rows.session == "2023-01-02", "event_count"] = np.nan
+    encoded = []
+
+    def capture(model, y, x, test, steps, seed):
+        encoded.extend(test)
+        return np.zeros((len(test), 2)), None
+
+    monkeypatch.setattr(forecast, "fit", capture)
+    predictions = models.validate(rows, **(ARGS | {"groups": ("no_geo",)}), models=("joint",))
+    names = predictions.attrs["manifest"]["fits"][0]["features"]
+    assert encoded[0][names.index("event_count_missing")] == 1
+    assert encoded[1][names.index("event_count_missing")] == 0
+    assert "event_geo_count_missing" not in names
+
+
+def test_requested_and_observed_coverage_are_distinct():
+    summary = models.validate(frame(), **ARGS, models=("rolling",)).attrs["manifest"]
+    assert summary["requested_horizons"] == [1, 2, 5]
+    assert summary["horizons"] == [1]
+    counts = {(r["ticker"], r["horizon"]): r["scored_origins"] for r in summary["coverage"]}
+    assert counts["TQQQ", 1] > 0
+    assert counts["TQQQ", 2] == counts["UPRO", 1] == 0

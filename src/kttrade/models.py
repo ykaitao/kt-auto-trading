@@ -42,10 +42,17 @@ def _scope(frame, until, horizons):
     # Select on target session before accessing labels, including across holidays.
     selected = frame.target_session.lt(until) & frame.horizon.isin(horizons)
     data = frame.loc[selected].copy()
+    # The dataset's adjusted prior uses future splits to construct return labels.
+    # Quote and score both prices in units of one share held at the cutoff.
+    if "raw_prior_close" in data:
+        data["prior_close"] = data["raw_prior_close"]
     for column in ("cutoff", "label_available_at"):
-        data[column] = pd.to_datetime(data[column], utc=True)
+        data[column] = pd.to_datetime(data[column], utc=True, format="ISO8601")
     for column in TARGETS + ["prior_close"] + _columns(data, "all"):
         data[column] = pd.to_numeric(data[column])
+    # Preserve the distinction between missing coverage and a monitored zero.
+    for name in data.filter(regex="^event_").columns:
+        data[name + "_missing"] = data[name].isna().astype(float)
     if data.duplicated(["ticker", "session", "horizon"]).any():
         raise ValueError("Duplicate forecast origin")
     if (
@@ -96,7 +103,7 @@ def _run(
         "data_version": data_version,
         "models": list(models),
         "groups": list(groups),
-        "horizons": list(horizons),
+        "requested_horizons": list(horizons),
         "seed": seed,
         "cost_bps": cost_bps,
         "parameters": {
@@ -155,6 +162,7 @@ def _run(
             )
             for model, group in variants:
                 cols = _columns(series, group) if model not in MODELS[:3] else []
+                raw_cols = [c for c in cols if not c.endswith("_missing")]
                 previous = errors[model, group]
                 report = {
                     "ticker": ticker,
@@ -212,7 +220,7 @@ def _run(
                         cost_bps=cost_bps,
                         split=split,
                         regime=regimes,
-                        feature_missing=rows[cols].isna().mean(axis=1) if cols else 0.0,
+                        feature_missing=rows[raw_cols].isna().mean(axis=1) if raw_cols else 0.0,
                         point_gap=centers[:, 0],
                         point_intraday=centers[:, 1],
                         actual_gap=rows.gap,
@@ -227,6 +235,13 @@ def _run(
     check_keys(results, truth)
     if len(results) != len(truth) * len(variants):
         raise ValueError("Incomplete forecast coverage")
+    manifest["horizons"] = sorted(map(int, truth.horizon.unique()))
+    counts = truth.groupby(["ticker", "horizon"]).size()
+    manifest["coverage"] = [
+        {"ticker": ticker, "horizon": int(h), "scored_origins": int(counts.get((ticker, h), 0))}
+        for ticker in sorted({"TQQQ", "UPRO"} | set(data.ticker))
+        for h in horizons
+    ]
     results.attrs["manifest"] = manifest
     return results
 
