@@ -155,10 +155,24 @@ def test_future_prices_and_revisions_do_not_change_features(db, prices):
     pd.testing.assert_frame_equal(
         original.filter(regex="^px_"), later.filter(regex="^px_")
     )
-    assert later.iloc[0].gap != original.iloc[0].gap
-    assert later.iloc[0].label_available_at == pd.Timestamp("2024-12-10T01:00Z")
+    pd.testing.assert_frame_equal(original, later)
     earlier = dataset.build(db, as_of=BEFORE + "T23:00Z")
     assert len(earlier) == 1 and pd.isna(earlier.iloc[0].gap)
+
+
+def test_volume_revision_preserves_historical_training_membership(db, prices):
+    load(db, prices)
+    original = dataset.build(db, horizons=(1, 2, 5))
+    provider = market.CSVProvider(prices)
+    provider.rows[1]["volume"] = 500
+    market.refresh(
+        db, provider, FUND, BEFORE, LAST, full=True, retrieved="2024-12-10T01:00Z"
+    )
+    replay = dataset.build(db, horizons=(1, 2, 5))
+    for data in (original, replay):
+        assert (data.label_available_at < pd.Timestamp("2024-12-02T23:00Z")).sum() == 3
+    pd.testing.assert_frame_equal(original, replay)
+    assert store.snapshot(db, "bar", FUND, "2024-12-11T01:00Z")[EARLY]["volume"] == 500
 
 
 def test_geopolitics_delay_coverage_and_revisions(db, prices, tmp_path):
