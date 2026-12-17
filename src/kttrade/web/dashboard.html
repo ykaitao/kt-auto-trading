@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Forecast review · KT Research</title>
+<style>@@css@@</style>
+</head>
+<body>
+<header><div class="wrap">
+  <svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true">
+    <path d="M3 23L11 13L18 18L29 4M3 31L11 21L18 26L29 12" stroke="#61dbbe" stroke-width="3" fill="none"/>
+  </svg>
+  <strong>KT Research</strong>
+  <nav><a href="#forecast">Forecasts</a><a href="#models">Models</a><a href="#portfolio">Portfolio</a><a href="#journal">Forward journal</a></nav>
+  <span id="version"></span>
+</div></header>
+<main class="wrap">
+<noscript>Enable JavaScript to view local results.</noscript>
+<div id="forecast" class="heading">
+  <div><small>WALK-FORWARD VALIDATION</small><h1>Forecast review</h1></div>
+  <span id="range"></span>
+</div>
+<div class="filters">
+  <label>Fund<select id="ticker"></select></label>
+  <label>Horizon<select id="horizon"></select></label>
+  <label>Model<select id="model"></select></label>
+  <label>Feature set<select id="group"></select></label>
+</div>
+<section id="summary" aria-label="Selected forecast performance" aria-live="polite"></section>
+<section class="panel" aria-labelledby="price-heading">
+  <div class="heading">
+    <h2 id="price-heading">Price history</h2>
+    <div class="tools">
+      <button id="worst">Worst miss</button>
+      <select id="period" aria-label="Displayed sessions">
+        <option value="21">21 sessions</option><option value="63" selected>63 sessions</option>
+        <option value="252">252 sessions</option><option value="0">All dates</option>
+      </select>
+      <select id="window" aria-label="Price target"><option value="close">Close</option><option value="open">Open</option></select>
+    </div>
+  </div>
+  <div class="detail">
+    <div class="plot">
+      <div class="legend"><span>Observed</span><span>Median</span><span>80% prediction interval</span></div>
+      <div id="price"></div>
+      <p>USD per share at the forecast cutoff. A split can change the basis across dates.</p>
+    </div>
+    <aside>
+      <div class="tools">
+        <button id="prev" aria-label="Previous target date">‹</button>
+        <select id="day" aria-label="Target date"></select>
+        <button id="next" aria-label="Next target date">›</button>
+      </div>
+      <div id="point" aria-live="polite"></div>
+    </aside>
+  </div>
+  <details><summary>Event evidence <span id="count"></span></summary>
+    <p>Recent releases for this fund up to the selected forecast cutoff. Timing alone does not establish causation. Sources are shown as text for offline review.</p>
+    <div id="events"></div>
+  </details>
+</section>
+<section id="models" class="panel">
+  <div class="heading"><h2>Model comparison</h2><strong id="scope"></strong></div>
+  <p>All feature sets, ranked by mean pinball loss in basis points. Lower is better. Select a row’s model to inspect its forecasts.</p>
+  <div id="scores"></div>
+  <details open><summary>Paired loss differences · all funds</summary>
+    <p>Selected model minus reference over matched dates. Negative values favor the selected model. Intervals use a 95% block bootstrap.</p>
+    <div id="comparisons"></div>
+  </details>
+</section>
+<section id="portfolio" class="panel">
+  <div class="heading">
+    <h2>Portfolio equity</h2>
+    <select id="rule" aria-label="Portfolio rule">
+      <option value="forecast">Forecast strategy</option><option value="intraday">Always intraday</option>
+      <option value="hold">Buy and hold</option><option value="cash">Cash</option>
+    </select>
+  </div>
+  <p>Fixed simulation from the ledger. The fund and model filters above have no effect here.</p>
+  <div class="legend" id="costs"></div>
+  <div id="equity"></div>
+</section>
+<section id="journal" class="panel">
+  <div class="heading"><h2>Forward journal</h2><strong id="locked"></strong></div>
+  <p>Forecasts recorded before the target session, separate from historical validation. Signed error equals forecast median minus observed price.</p>
+  <div id="future"></div>
+  <details id="monthly"><summary>Tracking window and gaps</summary>
+    <p>Target coverage is 80%. Negative MAE differences favor the model over rolling on matched dates.</p>
+    <div id="monthlyScores"></div>
+    <div id="gaps"></div>
+  </details>
+</section>
+<footer>Historical validation only · No live signals or order routing</footer>
+</main>
+<script id="run" type="application/json">@@data@@</script>
+<script>@@js@@</script>
+</body>
+</html>
