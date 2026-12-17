@@ -1,0 +1,7 @@
+event_id,category,region,tickers,occurred_at,available_at,source_url
+eu-ukraine-statement,geopolitics,global,TQQQ|UPRO,2022-02-24T11:00Z,2022-02-24T12:00Z,https://www.consilium.europa.eu/en/press/press-releases/2022/02/24/joint-statement-by-the-members-of-the-european-council/
+us-russia-sanctions,geopolitics,US,TQQQ|UPRO,2022-02-25T04:59:59Z,2022-02-25T05:00Z,https://home.treasury.gov/news/press-releases/jy0608
+fed-march-2022,macro,US,TQQQ|UPRO,2022-03-16T18:00Z,2022-03-16T18:00Z,https://www.federalreserve.gov/newsevents/pressreleases/monetary20220316a.htm
+us-china-tariff-review,geopolitics,US,TQQQ|UPRO,2024-09-14T03:59:59Z,2024-09-14T04:00Z,https://ustr.gov/about-us/policy-offices/press-office/press-releases/2024/september/ustr-finalizes-action-china-tariffs-following-statutory-four-year-review
+fed-september-2024,macro,US,TQQQ|UPRO,2024-09-18T18:00Z,2024-09-18T18:00Z,https://www.federalreserve.gov/newsevents/pressreleases/monetary20240918a.htm
+us-reciprocal-tariffs,geopolitics,US,TQQQ|UPRO,2025-04-03T03:59:59Z,2025-04-03T04:00Z,https://www.whitehouse.gov/presidential-actions/2025/04/regulating-imports-with-a-reciprocal-tariff-to-rectify-trade-practices-that-contribute-to-large-and-persistent-annual-united-states-goods-trade-deficits/

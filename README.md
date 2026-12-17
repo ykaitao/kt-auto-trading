@@ -2,6 +2,8 @@
 
 Research next-session open and close returns for TQQQ and UPRO. The local data commands require no account and place no orders.
 
+See the [forecasting guide](docs/models.md), [research and paper runbook](docs/operations.md) and [validation report](docs/validation.md).
+
 ## Reproduce the offline checks
 
 Install uv and Python 3.12. The initial dependency installation needs package access. On macOS install the OpenMP runtime for LightGBM if needed.
