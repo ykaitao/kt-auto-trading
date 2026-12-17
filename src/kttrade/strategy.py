@@ -73,16 +73,19 @@ def decision(row, policy, day, now):
     )
 
 
-def size(reference, cash, equity, gross, fund, policy):
+def size(reference, cash, equity, gross, fund, policy, *, stress=1):
     """Use an opening limit, so the execution price cannot breach the size cap."""
     if (
-        not all(isfinite(x) and x >= 0 for x in (reference, cash, equity, gross, fund))
+        stress not in (1, 2)
+        or not all(
+            isfinite(x) and x >= 0 for x in (reference, cash, equity, gross, fund)
+        )
         or not reference
     ):
         raise ValueError("invalid sizing inputs")
     limit = floor(reference * (1 + policy.opening_buffer) * 100) / 100
     room = min(
-        cash / (1 + policy.cost),
+        cash / (1 + policy.cost * stress),
         equity * policy.combined - gross,
         equity * policy.per_fund - fund,
     )
@@ -160,6 +163,7 @@ def backtest(rows, policy=DEFAULT_POLICY, initial=100000.0, stress=1):
                             reserved,
                             0,
                             policy,
+                            stress=stress,
                         )
                         orders[r["ticker"]] = (count, limit)
                         reserved += count * limit

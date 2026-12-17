@@ -167,3 +167,12 @@ def test_proxy_dates(tmp_path):
     )
     with pytest.raises(ValueError, match="development dates"):
         chart(path, "TQQQ", "2025-12-01")
+
+
+def test_stressed_opening_fill_reserves_full_cost():
+    day = bar(target_open=110, target_close=110, fill_sell=0)
+    frame = backtest([day], Policy(combined=1, per_fund=1), initial=100050, stress=2)
+    assert frame.cash.min() >= 0
+    assert frame.set_index("rule").loc["forecast"].cash == pytest.approx(
+        100050 - 908 * 110 * 1.001
+    )

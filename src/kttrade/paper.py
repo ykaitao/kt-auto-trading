@@ -3,7 +3,7 @@
 import json
 import os
 import sqlite3
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from urllib import request
 from urllib.error import HTTPError
 
@@ -17,6 +17,64 @@ TERMINAL = {"filled", "expired", "canceled", "rejected"}
 
 class Stop(RuntimeError):
     pass
+
+
+def _decimal(raw):
+    try:
+        value = Decimal(str(raw))
+    except InvalidOperation as exc:
+        raise Stop("invalid broker number") from exc
+    if not value.is_finite():
+        raise Stop("invalid broker number")
+    return value
+
+
+def _validate_order(order, expected):
+    """Verify both submission acknowledgments and subsequent broker snapshots."""
+    fields = ("client_order_id", "symbol", "side", "type", "time_in_force")
+    quantity = _decimal(expected["qty"])
+    if (
+        not order
+        or not order.get("id")
+        or any(order.get(k) != expected[k] for k in fields)
+        or _decimal(order.get("qty")) != quantity
+    ):
+        raise Stop("uncertain intent")
+    limit = expected.get("limit_price")
+    if limit is not None:
+        if _decimal(order.get("limit_price")) != _decimal(limit):
+            raise Stop("limit mismatch")
+    elif order.get("limit_price") is not None:
+        raise Stop("unexpected market order limit")
+    status = order.get("status")
+    if status == "rejected":
+        raise Stop("order rejected")
+    filled = _decimal(order.get("filled_qty"))
+    avg = order.get("filled_avg_price")
+    price = _decimal(avg) if avg is not None else Decimal(0)
+    if (
+        not 0 <= filled <= quantity
+        or filled != filled.to_integral_value()
+        or (filled == 0 and price != 0)
+        or (filled > 0 and price <= 0)
+        or (limit is not None and price > _decimal(limit))
+    ):
+        raise Stop("invalid fill")
+    if status not in TERMINAL | {
+        "new",
+        "pending_new",
+        "accepted",
+        "partially_filled",
+        "pending_cancel",
+    }:
+        raise Stop("unknown order status")
+    if (
+        (status == "filled") != (filled == quantity)
+        or (status == "partially_filled" and not filled)
+        or (status in {"new", "pending_new", "accepted"} and filled)
+    ):
+        raise Stop("inconsistent fill status")
+    return filled, price
 
 
 class NoRedirect(request.HTTPRedirectHandler):
@@ -150,11 +208,7 @@ class Desk:
             for key, raw in self.db.execute("SELECT key,payload FROM intents"):
                 expected = json.loads(raw)
                 o = self.broker.lookup(key)
-                if not o or any(
-                    o.get(k) != expected[k]
-                    for k in ("client_order_id", "symbol", "side")
-                ):
-                    raise Stop("uncertain intent")
+                filled, price = _validate_order(o, expected)
                 if o["status"] not in TERMINAL:
                     pending.add(o["id"])
                     if key.startswith(f"kt-{day}-"):
@@ -165,19 +219,11 @@ class Desk:
                             )
                     else:
                         self.pending_sides.add("old")
-                filled = Decimal(o["filled_qty"])
-                price = Decimal(o["filled_avg_price"] or 0)
-                if not 0 <= filled <= Decimal(expected["qty"]) or (
-                    filled and price <= 0
-                ):
-                    raise Stop("invalid fill")
                 qty = filled if o["side"] == "buy" else -filled
                 t = o["symbol"]
                 cash -= qty * price
                 session = key[3:13]
                 daily_cash[session] = daily_cash.get(session, Decimal(0)) - qty * price
-                if o["status"] == "rejected":
-                    raise Stop("order rejected")
                 balances[t] = balances.get(t, 0) + qty
                 self.log(
                     "order", json.dumps([key, o["status"], str(filled), str(price)])
@@ -296,10 +342,6 @@ class Desk:
                 (key, json.dumps(order), json.dumps(evidence, default=str)),
             )
             self.log("submit", key)
-        response = self.broker.submit(order)
-        if (
-            response.get("client_order_id") != key
-            or response.get("status") == "rejected"
-        ):
-            raise Stop("rejected or unmatched submission")
+        response = self.broker.submit(order.copy())
+        _validate_order(response, order)
         return key
