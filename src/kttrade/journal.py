@@ -28,6 +28,13 @@ def _now():
 
 def _schema(db):
     db.executescript("""
+    CREATE TABLE IF NOT EXISTS journal_training (
+        id INTEGER PRIMARY KEY CHECK (id=1), digest TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS unchanged_publications (
+        ticker TEXT, target TEXT, available TEXT NOT NULL,
+        PRIMARY KEY (ticker, target, available)
+    );
     CREATE TABLE IF NOT EXISTS forecasts (
         ticker TEXT, target TEXT, model TEXT, payload TEXT NOT NULL,
         PRIMARY KEY (ticker, target, model)
@@ -38,6 +45,31 @@ def _schema(db):
         PRIMARY KEY (ticker, target, revision)
     );
     """)
+
+
+def _check_training(db, digest, *, migrate=False):
+    frozen = db.execute("SELECT digest FROM journal_training WHERE id=1").fetchone()
+    if frozen:
+        if frozen[0] != digest:
+            raise ValueError(
+                "Different training digest. Start a separate journal for a new training set."
+            )
+    elif db.execute("SELECT 1 FROM forecasts LIMIT 1").fetchone() and not migrate:
+        raise ValueError("Legacy journal requires migrate_training with the original training digest")
+
+
+def migrate_training(db, training_path, expected_sha256):
+    """Pin a legacy journal to an independently recorded digest without rewriting forecasts."""
+    digest = hashlib.sha256(Path(training_path).read_bytes()).hexdigest()
+    if digest != expected_sha256:
+        raise ValueError("File does not match the original training digest")
+    _schema(db)
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if not db.execute("SELECT 1 FROM forecasts LIMIT 1").fetchone():
+            raise ValueError("No existing forecasts to migrate")
+        _check_training(db, digest, migrate=True)
+        db.execute("INSERT OR IGNORE INTO journal_training VALUES(1,?)", (digest,))
 
 
 def _window(now):
@@ -105,10 +137,12 @@ def lock(db, training_path, bars_path):
     """Commit all six forecasts together, including a second deadline check after fitting."""
     _schema(db)
     day, target = _window(_now())
+    training = Path(training_path).read_bytes()
+    digest = hashlib.sha256(training).hexdigest()
+    _check_training(db, digest)
     if db.execute("SELECT 1 FROM forecasts WHERE target=?", (target,)).fetchone():
         return 0
     cutoff = market.cutoff(day)
-    training = Path(training_path).read_bytes()
     current = Path(bars_path).read_bytes()
     frame = pd.read_csv(io.BytesIO(training))
     if not frame.target_session.lt(SEALED).all():
@@ -150,6 +184,8 @@ def lock(db, training_path, bars_path):
             )
     with db:
         db.execute("BEGIN IMMEDIATE")
+        _check_training(db, digest)
+        db.execute("INSERT OR IGNORE INTO journal_training VALUES(1,?)", (digest,))
         locked = _now()
         if _window(locked) != (day, target):
             raise ValueError("Lock window changed during fitting")
@@ -183,9 +219,22 @@ def settle(db, bars_path):
                 (ticker, day),
             ).fetchone()
             if previous:
-                if previous[1] > available or previous[2] == payload:
+                # Older journals have only actuals. Unchanged publications also
+                # advance the watermark, without creating extra price revisions.
+                last_repeat = db.execute(
+                    "SELECT MAX(available) FROM unchanged_publications WHERE ticker=? AND target=?",
+                    (ticker, day),
+                ).fetchone()[0]
+                watermark = max(previous[1], last_repeat or "")
+                if available < watermark:
                     continue
-                if previous[1] == available:
+                if previous[2] == payload:
+                    if available > watermark:
+                        db.execute(
+                            "INSERT INTO unchanged_publications VALUES(?,?,?)", (ticker, day, available)
+                        )
+                    continue
+                if available == watermark:
                     raise ValueError("Give a correction its new publication timestamp")
             revision = previous[0] + 1 if previous else 1
             db.execute(

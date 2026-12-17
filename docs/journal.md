@@ -4,7 +4,7 @@ Use a private local folder and a single persistent SQLite file. Run from the rep
 
 Prepare two inputs.
 
-- `data/validation.csv` is the fixed dataset export for TQQQ and UPRO. Every target must precede 2025-12-01. The journal selects horizon 1 and requires at least 252 completed pairs per fund. Keep this file unchanged during the comparison.
+- `data/validation.csv` is the fixed dataset export for TQQQ and UPRO. Every target must precede 2025-12-01. The journal selects horizon 1 and requires at least 252 completed pairs per fund. The first successful lock pins its SHA-256 digest. A different file requires a separate journal.
 - `data/fresh.csv` is a snapshot of raw regular-session bars starting on or after 2026-12-01. Include both tickers, one row per session and ticker, and the fields `ticker,session,open,high,low,close,volume,split,distribution,basis,available_at`. Set basis to `raw`, split to new shares per old share (normally 1), and available_at to the actual timezone-aware publication time. Verify that the feed uses raw prices and recorded actions. The sealed year is excluded from both files. Price features use only contiguous fresh history. A missing 20-session volatility is flagged by `short_history` and filled from training medians.
 
 ## Daily routine
@@ -24,7 +24,22 @@ uv run --offline python -m kttrade.journal --db data/journal.sqlite --out data/j
 uv run --offline python -m kttrade.journal --db data/journal.sqlite --out data/journal export
 ```
 
-Both lock and settle refresh the exports. The last command rebuilds them independently. Settlement records the first observation and appends subsequent price or split corrections with a newer publication timestamp. Repeated observations and older vintages leave the latest result intact. SQLite is the record of truth. Keep backups. Append-only behavior applies to the application, not arbitrary edits by the file owner.
+Both lock and settle refresh the exports. The last command rebuilds them independently. Settlement records the first observation and appends subsequent price or split corrections with a newer publication timestamp. Even a newer publication with identical prices advances the latest timestamp. A delayed older correction cannot override it. Conflicting values at the same timestamp are rejected. SQLite is the record of truth. Keep backups. Append-only behavior applies to the application, not arbitrary edits by the file owner.
+
+## Upgrade an existing journal
+
+For journals created before the separate training digest was recorded, take a backup. Verify the original training file against the independently recorded SHA-256 from that run. The combined input hash alone cannot establish which training file was used. If the original digest is unavailable, start a separate journal. Otherwise run this once from Python in the project environment, supplying that digest.
+
+```python
+import sqlite3
+from contextlib import closing
+from kttrade.journal import migrate_training
+
+with closing(sqlite3.connect("data/journal.sqlite")) as db:
+    migrate_training(db, "data/validation.csv", "replace-with-original-sha256")
+```
+
+The migration checks file bytes and preserves all forecasts and settlements. For already settled targets, replay the newest available bar snapshot to register any unchanged publications that the previous version did not retain.
 
 ## Read the results
 

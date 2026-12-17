@@ -163,3 +163,51 @@ def test_cli_missed_dates_and_rolling_month(inputs, monkeypatch, tmp_path):
     gaps = pd.read_csv(tmp_path / "gaps.csv")
     assert set(gaps.status) == {"missed", "missing_actual"}
     assert "2026-12-25" not in set(gaps.target_session)
+
+
+def test_newer_unchanged_publication_blocks_stale_revision(db, inputs, monkeypatch, tmp_path):
+    training, bars = inputs
+    fresh(bars)
+    clock(monkeypatch, "2026-12-15T23:00:00Z")
+    journal.lock(db, training, bars)
+    clock(monkeypatch, "2026-12-16T22:00:00Z")
+    for time, price, changes in [("21:30", 100, 2), ("21:50", 100, 0), ("21:40", 105, 0)]:
+        fresh(bars, "2026-12-16", opening=price, time=time)
+        assert journal.settle(db, bars) == changes
+    scored = journal.export(db, tmp_path)
+    assert scored.actual_revision.eq(1).all() and scored.actual_open.eq(100).all()
+    fresh(bars, "2026-12-16", opening=105, time="21:50")
+    with pytest.raises(ValueError, match="timestamp"):
+        journal.settle(db, bars)
+    fresh(bars, "2026-12-16", opening=105, time="21:51")
+    assert journal.settle(db, bars) == 2
+
+
+def test_frozen_training_and_legacy_migration(db, inputs, monkeypatch):
+    import hashlib
+
+    training, bars = inputs
+    original = training.read_bytes()
+    expected = hashlib.sha256(original).hexdigest()
+    fresh(bars)
+    clock(monkeypatch, "2026-12-15T23:00:00Z")
+    journal.lock(db, training, bars)
+    saved = db.execute("SELECT * FROM forecasts ORDER BY ticker,model").fetchall()
+    training.write_bytes(original + b"\n")
+    fresh(bars, "2026-12-16")
+    clock(monkeypatch, "2026-12-16T23:00:00Z")
+    with pytest.raises(ValueError, match="training digest"):
+        journal.lock(db, training, bars)
+    db.execute("DROP TABLE journal_training")
+    with pytest.raises(ValueError, match="migrate_training"):
+        journal.lock(db, training, bars)
+    with pytest.raises(ValueError, match="training digest"):
+        journal.migrate_training(db, training, expected)
+    training.write_bytes(original)
+    journal.migrate_training(db, training, expected)
+    journal.migrate_training(db, training, expected)
+    assert saved == db.execute("SELECT * FROM forecasts ORDER BY ticker,model").fetchall()
+    assert journal.lock(db, training, bars) == 6
+    training.write_bytes(original + b"\n")
+    with pytest.raises(ValueError, match="training digest"):
+        journal.migrate_training(db, training, hashlib.sha256(training.read_bytes()).hexdigest())
